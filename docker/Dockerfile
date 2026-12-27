@@ -41,7 +41,8 @@ RUN --mount=type=secret,id=qits-client-id \
     rm -f /tmp/qits-netrc; \
     exit "$status"
 COPY . .
-RUN GOPROXY=off go build -trimpath -ldflags '-s -w' -o /out/qits-gateway-service .
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    GOPROXY=off go build -trimpath -ldflags '-s -w' -o /out/qits-gateway-service .
 
 # --- runtime ------------------------------------------------------------------------------------
 # curl-minimal is already there, for the deployer's health check.
