@@ -14,11 +14,12 @@ import (
 
 	"qits.wohlben.eu/qits-gateway-service/internal/flowlog"
 	"qits.wohlben.eu/qits-gateway-service/internal/forward"
+	"qits.wohlben.eu/qits-gateway-service/internal/lines"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 )
 
-// sink takes whatever comes, and counts it.
-func sink(t *testing.T, got *atomic.Int64) string {
+// sink takes whatever comes, and counts it, and the connections that have sent more than lines.Free.
+func sink(t *testing.T, got, past *atomic.Int64) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -32,16 +33,26 @@ func sink(t *testing.T, got *atomic.Int64) string {
 			}
 			go func() {
 				defer c.Close()
-				_, _ = io.Copy(counter{got}, c)
+				_, _ = io.Copy(&counter{got: got, past: past}, c)
 			}()
 		}
 	}()
 	return l.Addr().String()
 }
 
-type counter struct{ n *atomic.Int64 }
+type counter struct {
+	got, past *atomic.Int64
+	sent      int64
+}
 
-func (c counter) Write(p []byte) (int, error) { c.n.Add(int64(len(p))); return len(p), nil }
+func (c *counter) Write(p []byte) (int, error) {
+	n := int64(len(p))
+	c.got.Add(n)
+	if c.sent += n; c.sent > lines.Free && c.sent-n <= lines.Free {
+		c.past.Add(1)
+	}
+	return len(p), nil
+}
 
 type changingPoller chan peers.Answer
 
@@ -76,13 +87,13 @@ func (l *lockedLog) String() string {
 // it, a call beside them stays quick, and it goes as it came (nodes-47).
 func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 	const mbit = 40 // 5 MB/s
-	var got atomic.Int64
+	var got, past atomic.Int64
 	w := newWorld(t)
-	w.targets["tcp 10.231.0.8:443"] = sink(t, &got)
-	answers, log := make(changingPoller), &lockedLog{}
+	w.targets["tcp 10.231.0.8:443"] = sink(t, &got, &past)
+	answers, log, link := make(changingPoller), &lockedLog{}, newMemLink(t)
 	cfg := testConfig(t.TempDir())
 	g, err := Start(Options{
-		Config: cfg, Poller: answers, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
+		Bind: link.bind(), Config: cfg, Poller: answers, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: slog.New(slog.NewTextHandler(log, nil)), PeerLog: testLogger(t), FlowLog: testLogger(t), Limits: forward.Limits{},
 		Pressure: func() bool { return false },
 	})
@@ -93,7 +104,7 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 	g.Flows.Emit = func(flowlog.Record) {}
 	g.Uploads.Public = func(netip.Addr) bool { return true } // both come from 127.0.0.1
 	port, _ := g.Device.ListenPort()
-	one, two := newTestPeerAt(t, g.Key.Public, port, "100.96.0.10", 3), newTestPeerAt(t, g.Key.Public, port, "100.96.0.11", 9)
+	one, two := newTestPeerAt(t, link.bind(), g.Key.Public, port, "100.96.0.10", 3), newTestPeerAt(t, link.bind(), g.Key.Public, port, "100.96.0.11", 9)
 	answer := func(revision string, limit *peers.UploadLimit) peers.Answer {
 		return peers.Answer{Revision: revision, UploadLimit: limit, Peers: []peers.Peer{
 			{PeerID: "1", Kind: "NODE", Name: "node-a", PublicKey: one.public, TunnelIP: "100.96.0.10"},
@@ -138,7 +149,8 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 		time.Sleep(d)
 		return float64(got.Load()-before) * 8 / 1e6 / d.Seconds()
 	}
-	waitUntil(t, "what is free is used", func() bool { return got.Load() > 12<<20 })
+	// Of each connection: one that uses it only under the limit adds up to 2.8 Mbit/s to the 3 s below.
+	waitUntil(t, "what is free is used", func() bool { return past.Load() == 6 && got.Load() > 12<<20 })
 	free := rate(time.Second)
 	if free < 2*mbit {
 		t.Fatalf("without a limit only %.0f Mbit/s: this test says nothing", free)

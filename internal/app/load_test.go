@@ -60,11 +60,11 @@ func TestFlowsStayBoundedAndAreReleased(t *testing.T) {
 	w := newWorld(t)
 	w.targets["tcp 10.231.0.7:9000"] = bulkService(t)
 	cfg := testConfig(t.TempDir())
-	poller := &stubPoller{}
+	poller, link := &stubPoller{}, newMemLink(t)
 	rec := &flows{}
 	log := testLogger(t)
 	g, err := Start(Options{
-		Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
+		Bind: link.bind(), Config: cfg, Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: 2 * time.Second,
 		Limits:   forward.Limits{MaxTCP: limit, MaxUDP: limit, ShedIdle: time.Hour},
 		Pressure: func() bool { return false },
@@ -75,7 +75,7 @@ func TestFlowsStayBoundedAndAreReleased(t *testing.T) {
 	defer g.Close()
 	g.Flows.Emit = rec.add
 	port, _ := g.Device.ListenPort()
-	peer := newTestPeer(t, g.Key.Public, port)
+	peer := newTestPeerAt(t, link.bind(), g.Key.Public, port, peerTunnelIP, 3)
 	poller.answer = peer.answer()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

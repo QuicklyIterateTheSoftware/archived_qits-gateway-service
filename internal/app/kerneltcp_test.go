@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,15 +29,35 @@ func standInKernel(mtu int) (tun.Device, net.Listener, error) {
 		dev.Close()
 		return nil, nil, err
 	}
-	return dev, ln, nil
+	return standInTUN{dev}, ln, nil
+}
+
+// standInTUN reads the device until it is closed. The gateway stops to read it
+// first; a gVisor goroutine that has a packet to send then waits for a reader,
+// with its connection locked, and the device's Close waits for that lock. A
+// real TUN device waits for no reader.
+type standInTUN struct{ tun.Device }
+
+func (d standInTUN) Close() error {
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		bufs, sizes := [][]byte{make([]byte, 2048)}, make([]int, 1)
+		for {
+			if _, err := d.Device.Read(bufs, sizes, 0); err != nil {
+				return
+			}
+		}
+	})
+	defer reader.Wait()
+	return d.Device.Close()
 }
 
 func kernelGateway(t *testing.T, w *world, rec *flows, limits forward.Limits) (*Gateway, *testPeer) {
 	t.Helper()
 	log := testLogger(t)
-	poller := &stubPoller{}
+	poller, link := &stubPoller{}, newMemLink(t)
 	g, err := Start(Options{
-		Config: testConfig(t.TempDir()), Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
+		Bind: link.bind(), Config: testConfig(t.TempDir()), Poller: poller, Lookup: w.lookup, Dial: w.dial, Named: coldBoot,
 		Log: log, PeerLog: log, FlowLog: log, UDPIdle: 2 * time.Second, Limits: limits,
 		Pressure: func() bool { return false }, KernelTCP: standInKernel,
 	})
@@ -49,7 +70,7 @@ func kernelGateway(t *testing.T, w *world, rec *flows, limits forward.Limits) (*
 	}
 	g.Flows.Emit = rec.add
 	port, _ := g.Device.ListenPort()
-	peer := newTestPeer(t, g.Key.Public, port)
+	peer := newTestPeerAt(t, link.bind(), g.Key.Public, port, peerTunnelIP, 3)
 	poller.answer = peer.answer()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

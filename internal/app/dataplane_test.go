@@ -233,11 +233,11 @@ type testPeer struct {
 
 func newTestPeer(t *testing.T, gatewayKey string, gatewayPort int) *testPeer {
 	t.Helper()
-	return newTestPeerAt(t, gatewayKey, gatewayPort, peerTunnelIP, 3)
+	return newTestPeerAt(t, conn.NewDefaultBind(), gatewayKey, gatewayPort, peerTunnelIP, 3)
 }
 
-// newTestPeerAt makes one with another address and, by seed, another key.
-func newTestPeerAt(t *testing.T, gatewayKey string, gatewayPort int, ip string, seed int) *testPeer {
+// newTestPeerAt makes one on another link, with another address and, by seed, another key.
+func newTestPeerAt(t *testing.T, bind conn.Bind, gatewayKey string, gatewayPort int, ip string, seed int) *testPeer {
 	t.Helper()
 	private := make([]byte, 32)
 	for i := range private {
@@ -254,7 +254,7 @@ func newTestPeerAt(t *testing.T, gatewayKey string, gatewayPort int, ip string, 
 		t.Fatal(err)
 	}
 	logger := device.NewLogger(device.LogLevelSilent, "")
-	dev := device.NewDevice(tdev, conn.NewDefaultBind(), logger)
+	dev := device.NewDevice(tdev, bind, logger)
 	gw, _ := base64.StdEncoding.DecodeString(gatewayKey)
 	conf := fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nendpoint=127.0.0.1:%d\n"+
 		"allowed_ip=100.96.0.1/32\nallowed_ip=10.231.0.0/20\nallowed_ip=192.168.0.0/16\n",
