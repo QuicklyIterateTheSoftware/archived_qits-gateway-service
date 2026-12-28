@@ -75,6 +75,13 @@ func Public(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64}), 10).Contains(a)
 }
 
+// Limit is the one that is set.
+func (l *Limiter) Limit() Limit {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limit
+}
+
 // Set changes the limit. Whoever waits goes on at once.
 func (l *Limiter) Set(limit Limit) {
 	l.mu.Lock()
