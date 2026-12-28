@@ -81,13 +81,15 @@ measured 2026-12-28). So the nodes behind one internet address can share a rate 
 - **Who:** peers of the kind NODE, when two or more had a handshake within 5 minutes from the same public address (IPv6: the same
   /64). A node alone at its address has no limit, nor has one that is heard from Docker's own network, such as the platform host.
   Phones and laptops do not count. Neither do downloads and UDP.
-- **How:** the first MB of each TCP connection is free. After it the gateway reads the next 32 KiB only when they fit into the
-  rate (`internal/lines`). One that was quiet for a moment goes before the busy ones, so a terminal waits for one piece and not
+- **How:** the gateway reads the next 32 KiB of a TCP connection only when they fit into the rate (`internal/lines`). Every byte
+  counts, but nobody waits for the first 16 KiB of a connection, a handshake or a small call: those who wait make up for them
+  (nodes-57). New connections are quick for 256 KiB more, all of a line together (and 128 KiB again each second), so many short
+  uploads are busy ones like a large one. One that was quiet for a moment goes before the busy ones, so a terminal waits for one piece and not
   for all uploads; the busy ones share by bytes, and always get a quarter at least. Its receive buffer fills, and TCP slows the sender down. Nothing is
   dropped. While memory is short (see below) nobody waits, because what waits is held in memory.
 - **Seeing it:** on `qits.gateway`, `the upload limit is set` with `lines`, the nodes behind each address, and again when these
   change. While it brakes, every 5 s for each line `upload limit` with `limitMbit`, `sentMbit`, `nodesMbit` (which node sent how
-  much, without what is free), `waitingConnections` and `waitedMs`. At the end `there is no upload limit`.
+  much), `waitingConnections` and `waitedMs`. At the end `there is no upload limit`.
 
       qits observe query --filter 'body~"upload limit"' --since 10m
 

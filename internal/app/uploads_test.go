@@ -18,7 +18,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
 )
 
-// sink takes whatever comes, and counts it, and the connections that have sent more than lines.Free.
+// sink takes whatever comes, and counts it, and the connections that have sent more than lines.First.
 func sink(t *testing.T, got, past *atomic.Int64) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -48,7 +48,7 @@ type counter struct {
 func (c *counter) Write(p []byte) (int, error) {
 	n := int64(len(p))
 	c.got.Add(n)
-	if c.sent += n; c.sent > lines.Free && c.sent-n <= lines.Free {
+	if c.sent += n; c.sent > lines.First && c.sent-n <= lines.First {
 		c.past.Add(1)
 	}
 	return len(p), nil
@@ -136,11 +136,11 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			context.AfterFunc(ctx, func() { c.Close() })
-			// Each uses what is free alone, before all push: together some are much slower, and one that uses it only under the
-			// limit adds up to 2.8 Mbit/s to the 3 s below.
+			// Each gets its first bytes through alone, before all push: together some are much slower, and one that would begin
+			// only under the limit is no part of what is measured below.
 			before := past.Load()
 			pushers.Go(func() {
-				if _, err := c.Write(make([]byte, lines.Free+1)); err != nil {
+				if _, err := c.Write(make([]byte, lines.First+1)); err != nil {
 					return
 				}
 				select {
@@ -153,7 +153,7 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 					}
 				}
 			})
-			waitUntil(t, "what is free is used", func() bool { return past.Load() > before })
+			waitUntil(t, "the first bytes are through", func() bool { return past.Load() > before })
 		}
 	}
 	close(together)
