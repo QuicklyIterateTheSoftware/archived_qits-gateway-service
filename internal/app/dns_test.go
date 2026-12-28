@@ -146,15 +146,26 @@ func mustDialDNS(t *testing.T, p *testPeer, port uint16) dnsClient {
 }
 
 // lookups makes n lookups, one every gap, each from a new port, and returns
-// the failures and the most sessions the gateway held.
-func lookups(g *Gateway, p *testPeer, n int, gap time.Duration) (failed []error, most int) {
+// the failures and the most sessions the gateway held. At most waiting of them
+// wait for an answer at once, so the overdue ones do not all go out together
+// after a pause of the process. After a failure it starts no further lookup.
+func lookups(g *Gateway, p *testPeer, n, waiting int, gap time.Duration) (failed []error, most int) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, waiting)
 	start := time.Now()
 	for i := range n {
 		time.Sleep(time.Until(start.Add(time.Duration(i) * gap)))
+		slots <- struct{}{}
+		mu.Lock()
+		stop := len(failed) > 0
+		mu.Unlock()
+		if stop {
+			break
+		}
 		most = max(most, g.Forwarder.Stats().UDP)
 		wg.Go(func() {
+			defer func() { <-slots }()
 			c, err := dialDNS(p.net, uint16(20000+i))
 			if err == nil {
 				err = c.lookup(uint16(i), "name", 4*time.Second)
@@ -176,7 +187,7 @@ func lookups(g *Gateway, p *testPeer, n int, gap time.Duration) (failed []error,
 func TestDNSLookupsFromNewPorts(t *testing.T) {
 	const n = 2000
 	g, peer, rec := dnsGateway(t, forward.Limits{}, 0, nil)
-	failed, most := lookups(g, peer, n, 5*time.Millisecond)
+	failed, most := lookups(g, peer, n, n, 5*time.Millisecond)
 	st := g.Forwarder.Stats()
 	t.Logf("%d of %d lookups failed; at most %d sessions, %d refused", len(failed), n, most, st.Refused)
 	if len(failed) > 0 || st.Refused != 0 {
@@ -212,7 +223,9 @@ func TestDNSAnsweredSessionsMakeRoom(t *testing.T) {
 	if err := slow.ask(1, "slow"); err != nil {
 		t.Fatal(err)
 	}
-	failed, most := lookups(g, peer, 100, 10*time.Millisecond)
+	// Only an answered session makes room: with the slow one, at most half the
+	// limit and one wait, so some are always answered.
+	failed, most := lookups(g, peer, 100, limit/2, 10*time.Millisecond)
 	if len(failed) > 0 || most != limit {
 		t.Fatalf("%d of 100 lookups failed with %d sessions, limit %d: %v", len(failed), most, limit, failed)
 	}
