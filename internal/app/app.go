@@ -21,6 +21,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/health"
 	"qits.wohlben.eu/qits-gateway-service/internal/kerneltcp"
 	"qits.wohlben.eu/qits-gateway-service/internal/key"
+	"qits.wohlben.eu/qits-gateway-service/internal/lines"
 	"qits.wohlben.eu/qits-gateway-service/internal/memlimit"
 	"qits.wohlben.eu/qits-gateway-service/internal/netstack"
 	"qits.wohlben.eu/qits-gateway-service/internal/peers"
@@ -72,6 +73,7 @@ type Gateway struct {
 	Forwarder *forward.Forwarder
 	Peers     *peers.Manager
 	Flows     *flowlog.Log
+	Uploads   *lines.Limiter
 	Probes    *health.Probes
 
 	kernel *kerneltcp.Device // nil: gVisor carries TCP
@@ -104,13 +106,15 @@ func Start(o Options) (*Gateway, error) {
 	if pressure == nil {
 		pressure = func() bool { return memlimit.Pressure(PressureShare, memlimit.Sockets(cgroup)) }
 	}
+	g.Uploads = &lines.Limiter{Nodes: pm.Nodes, Pressure: pressure, Log: o.Log}
+	pm.Limit = g.Uploads.Set
 	g.Forwarder = &forward.Forwarder{
 		Rules: forward.Rules{
 			Self: c.TunnelAddress(), Routed: c.RoutedCIDRs,
 			DNSAlias: c.DNSAlias, DNSPort: c.DNSPort,
 		},
 		Lookup: o.Lookup, Dial: o.Dial, Flows: g.Flows, Log: o.Log, UDPIdle: o.UDPIdle,
-		Limits: o.Limits, Pressure: pressure, Stack: t.Stack,
+		Limits: o.Limits, Pressure: pressure, Stack: t.Stack, Uploads: g.Uploads,
 	}
 	t.Forward(g.Forwarder.TCP, g.Forwarder.UDP)
 	var link tun.Device = t
@@ -188,6 +192,7 @@ func (g *Gateway) Run(ctx context.Context) {
 	go g.Peers.RunSync(ctx, 10*time.Second)
 	go g.Flows.Run(ctx.Done())
 	go g.Forwarder.Run(ctx.Done())
+	go g.Uploads.Run(ctx.Done())
 	go g.runLoad(ctx)
 	g.Peers.RunPoll(ctx)
 }

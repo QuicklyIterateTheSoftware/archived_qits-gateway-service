@@ -28,6 +28,7 @@ import (
 	"qits.wohlben.eu/qits-gateway-service/internal/device"
 	"qits.wohlben.eu/qits-gateway-service/internal/flowlog"
 	"qits.wohlben.eu/qits-gateway-service/internal/key"
+	"qits.wohlben.eu/qits-gateway-service/internal/lines"
 )
 
 // Logger is the logger name of peer events.
@@ -57,6 +58,8 @@ type Snapshot struct {
 	Revision string    `json:"revision"`
 	SavedAt  time.Time `json:"savedAt"`
 	Peers    []Saved   `json:"peers"`
+	// UploadLimit is saved because it belongs to the revision: after a restart network-access only tells what is newer.
+	UploadLimit *UploadLimit `json:"uploadLimit,omitempty"`
 }
 
 // SnapshotFile is the snapshot's name in the state volume.
@@ -75,11 +78,14 @@ type Manager struct {
 	// StrandedAfter is when Sync names the saved peers that made no
 	// handshake since the start; zero is 2 minutes.
 	StrandedAfter time.Duration
+	// Limit takes the upload limit whenever it was read; nil drops it.
+	Limit func(lines.Limit)
 
 	mu       sync.Mutex
 	peers    map[string]*entry // by public key
 	byIP     map[netip.Addr]*entry
 	revision string
+	uploads  *UploadLimit
 	ready    atomic.Bool
 	booted   time.Time
 	dirty    bool // an endpoint changed outside Sync and is not saved
@@ -106,6 +112,7 @@ func (m *Manager) Count() int {
 
 // Boot applies the snapshot.
 func (m *Manager) Boot() error {
+	defer m.tellLimit() // without m.mu: whoever takes it asks for the nodes
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.peers, m.byIP, m.booted = map[string]*entry{}, map[netip.Addr]*entry{}, time.Now()
@@ -121,7 +128,7 @@ func (m *Manager) Boot() error {
 			snap = Snapshot{}
 		}
 	}
-	m.revision = snap.Revision
+	m.revision, m.uploads = snap.Revision, snap.UploadLimit
 	kick := m.Kick
 	if kick <= 0 {
 		kick = 25
@@ -171,8 +178,10 @@ func (m *Manager) apply(s Saved, kick int) (*entry, error) {
 
 // Apply makes the device's peers equal to the answer, one peer at a time.
 func (m *Manager) Apply(a Answer) error {
+	defer m.tellLimit()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.uploads = a.UploadLimit
 	if m.peers == nil {
 		m.peers, m.byIP = map[string]*entry{}, map[netip.Addr]*entry{}
 	}
@@ -220,6 +229,32 @@ func (m *Manager) Apply(a Answer) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+func (m *Manager) tellLimit() {
+	m.mu.Lock()
+	limit := m.uploads.limit()
+	m.mu.Unlock()
+	if m.Limit != nil {
+		m.Limit(limit)
+	}
+}
+
+// heard is how long after its last handshake a node counts as connected. One that sends makes a new one every 2 minutes.
+const heard = 5 * time.Minute
+
+// Nodes are the nodes that are connected, with where they are heard from. Phones and laptops are none: they send little.
+func (m *Manager) Nodes() (out []lines.Node) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, en := range m.peers {
+		at, err := netip.ParseAddrPort(en.Endpoint)
+		if en.Kind != "NODE" || err != nil || time.Since(en.handshake) > heard {
+			continue
+		}
+		out = append(out, lines.Node{Name: en.Name, Addr: en.ip, At: at.Addr()})
+	}
+	return out
 }
 
 // Revision is the revision the device's peers are at.
@@ -353,7 +388,7 @@ func (m *Manager) RunSync(ctx context.Context, interval time.Duration) {
 
 func (m *Manager) saveLocked() error {
 	m.dirty = false
-	snap := Snapshot{Revision: m.revision, SavedAt: time.Now().UTC()}
+	snap := Snapshot{Revision: m.revision, SavedAt: time.Now().UTC(), UploadLimit: m.uploads}
 	for _, en := range m.peers {
 		snap.Peers = append(snap.Peers, en.Saved)
 	}

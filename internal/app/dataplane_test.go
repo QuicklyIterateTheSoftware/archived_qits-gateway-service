@@ -233,9 +233,15 @@ type testPeer struct {
 
 func newTestPeer(t *testing.T, gatewayKey string, gatewayPort int) *testPeer {
 	t.Helper()
+	return newTestPeerAt(t, gatewayKey, gatewayPort, peerTunnelIP, 3)
+}
+
+// newTestPeerAt makes one with another address and, by seed, another key.
+func newTestPeerAt(t *testing.T, gatewayKey string, gatewayPort int, ip string, seed int) *testPeer {
+	t.Helper()
 	private := make([]byte, 32)
 	for i := range private {
-		private[i] = byte(i*7 + 3)
+		private[i] = byte(i*7 + seed)
 	}
 	private[0] &= 248
 	private[31] = (private[31] & 127) | 64
@@ -243,7 +249,7 @@ func newTestPeer(t *testing.T, gatewayKey string, gatewayPort int) *testPeer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(peerTunnelIP)}, nil, 1380)
+	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(ip)}, nil, 1380)
 	if err != nil {
 		t.Fatal(err)
 	}
