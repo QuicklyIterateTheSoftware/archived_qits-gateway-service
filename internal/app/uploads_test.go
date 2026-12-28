@@ -128,6 +128,7 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 	var pushers sync.WaitGroup
 	t.Cleanup(pushers.Wait)
 	t.Cleanup(cancel)
+	together := make(chan struct{})
 	for _, p := range []*testPeer{one, two} {
 		for range 3 {
 			c, err := p.net.DialContextTCPAddrPort(ctx, netip.MustParseAddrPort("10.231.0.8:443"))
@@ -135,22 +136,33 @@ func TestNodesBehindOneAddressShareTheUploadLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			context.AfterFunc(ctx, func() { c.Close() })
+			// Each uses what is free alone, before all push: together some are much slower, and one that uses it only under the
+			// limit adds up to 2.8 Mbit/s to the 3 s below.
+			before := past.Load()
 			pushers.Go(func() {
+				if _, err := c.Write(make([]byte, lines.Free+1)); err != nil {
+					return
+				}
+				select {
+				case <-together:
+				case <-ctx.Done():
+				}
 				for buf := make([]byte, 64<<10); ; {
 					if _, err := c.Write(buf); err != nil {
 						return
 					}
 				}
 			})
+			waitUntil(t, "what is free is used", func() bool { return past.Load() > before })
 		}
 	}
+	close(together)
 	rate := func(d time.Duration) float64 {
 		before := got.Load()
 		time.Sleep(d)
 		return float64(got.Load()-before) * 8 / 1e6 / d.Seconds()
 	}
-	// Of each connection: one that uses it only under the limit adds up to 2.8 Mbit/s to the 3 s below.
-	waitUntil(t, "what is free is used", func() bool { return past.Load() == 6 && got.Load() > 12<<20 })
+	waitUntil(t, "all push", func() bool { return got.Load() > 12<<20 })
 	free := rate(time.Second)
 	if free < 2*mbit {
 		t.Fatalf("without a limit only %.0f Mbit/s: this test says nothing", free)
