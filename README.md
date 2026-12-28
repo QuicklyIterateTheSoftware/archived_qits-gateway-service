@@ -82,7 +82,8 @@ measured 2026-12-28). So the nodes behind one internet address can share a rate 
   /64). A node alone at its address has no limit, nor has one that is heard from Docker's own network, such as the platform host.
   Phones and laptops do not count. Neither do downloads and UDP.
 - **How:** the first MB of each TCP connection is free. After it the gateway reads the next 32 KiB only when they fit into the
-  rate, one connection after the other (`internal/lines`). Its receive buffer fills, and TCP slows the sender down. Nothing is
+  rate (`internal/lines`). One that was quiet for a moment goes before the busy ones, so a terminal waits for one piece and not
+  for all uploads; the busy ones share by bytes, and always get a quarter at least. Its receive buffer fills, and TCP slows the sender down. Nothing is
   dropped. While memory is short (see below) nobody waits, because what waits is held in memory.
 - **Seeing it:** on `qits.gateway`, `the upload limit is set` with `lines`, the nodes behind each address, and again when these
   change. While it brakes, every 5 s for each line `upload limit` with `limitMbit`, `sentMbit`, `nodesMbit` (which node sent how
