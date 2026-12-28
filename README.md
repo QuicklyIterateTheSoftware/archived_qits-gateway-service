@@ -70,6 +70,26 @@ gateway warns "the kernel does not carry the peers' TCP connections" and gVisor 
 The `load` record says which stack carries TCP (`tcpStack`: `kernel` or `gvisor`). BBR sends more
 packets again than cubic does; a high `tcpRetransmits` is no fault by itself.
 
+## The upload limit of a line
+
+A big upload of one node at home fills the internet line, and the router there cuts off the other nodes behind it (nodes-47,
+measured 2026-12-28). So the nodes behind one internet address can share a rate for what they send through the gateway.
+
+- **Setting it** needs no release and no restart: `qits network-access upload-limit qits-gateway --mbit 60 --seconds 600`. Without
+  `--seconds` it stays, `--mbit 0` ends it, and there is none at first. It comes with the peers' long-poll within seconds, counts
+  for open connections too, and is kept in `peers.json`. A limit for a while ends by the gateway's own clock.
+- **Who:** peers of the kind NODE, when two or more had a handshake within 5 minutes from the same public address (IPv6: the same
+  /64). A node alone at its address has no limit, nor has one that is heard from Docker's own network, such as the platform host.
+  Phones and laptops do not count. Neither do downloads and UDP.
+- **How:** the first MB of each TCP connection is free. After it the gateway reads the next 32 KiB only when they fit into the
+  rate, one connection after the other (`internal/lines`). Its receive buffer fills, and TCP slows the sender down. Nothing is
+  dropped. While memory is short (see below) nobody waits, because what waits is held in memory.
+- **Seeing it:** on `qits.gateway`, `the upload limit is set` with `lines`, the nodes behind each address, and again when these
+  change. While it brakes, every 5 s for each line `upload limit` with `limitMbit`, `sentMbit`, `nodesMbit` (which node sent how
+  much, without what is free), `waitingConnections` and `waitedMs`. At the end `there is no upload limit`.
+
+      qits observe query --filter 'body~"upload limit"' --since 10m
+
 ## Memory
 
 The gateway holds every peer flow in its own memory (qits-3554). These rules keep it inside the

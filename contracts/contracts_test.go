@@ -33,6 +33,7 @@ const (
 	// The provider states, as qits-network-access names them (ProviderStates.java).
 	anAnnouncedPrivateEdge = "an announced private edge"
 	aDevicePeer            = "a device peer behind an announced private edge"
+	aDevicePeerWithLimit   = "a device peer behind a gateway with an upload limit"
 
 	uuidRegex  = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 	isoInstant = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$`
@@ -107,6 +108,31 @@ func networkAccessPact() contracts.ConsumerPact {
 		},
 		peersRow(startup, "", ""),
 		peersRow(contracts.OnSchedule("peer long-poll"), "stale-revision", "(after a revision)"),
+		{
+			Trigger: contracts.OnSchedule("peer long-poll"), State: aDevicePeerWithLimit, OperationID: "getEdgePeers", Variant: "(with an upload limit)",
+			Client: "internal/peers.Client.Poll",
+			Exchange: func(i *consumer.V4UnconfiguredInteraction) *consumer.V4InteractionWithResponse {
+				return i.WithRequest("GET", "/network-access/api/private-edges/qits-gateway/peers", func(b *consumer.V4RequestBuilder) {
+					b.Header("Authorization", bearer)
+				}).WillRespondWith(200, func(b *consumer.V4ResponseBuilder) {
+					b.Header("Content-Type", matchers.Term("application/json", "application/json.*"))
+					b.JSONBody(map[string]any{
+						"revision": matchers.Like("3f2a9c-60"),
+						"uploadLimit": map[string]any{
+							"mbit":  matchers.Integer(60),
+							"until": matchers.Term("2100-01-01T00:00:00Z", isoInstant),
+						},
+					})
+				})
+			},
+			Call: func(ctx context.Context, base string) error {
+				a, err := (&peers.Client{BaseURL: base, Application: "qits-gateway", Auth: plain{}}).Poll(ctx, "", 25*time.Second)
+				if err == nil && (a.UploadLimit == nil || a.UploadLimit.Mbit != 60 || a.UploadLimit.Until == nil) {
+					err = fmt.Errorf("no upload limit read")
+				}
+				return err
+			},
+		},
 	}}
 }
 

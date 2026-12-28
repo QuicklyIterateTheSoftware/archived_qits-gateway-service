@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-gateway-service/internal/lines"
 )
 
 // Peer is one ACTIVE peer as network-access lists it.
@@ -24,6 +26,26 @@ type Peer struct {
 type Answer struct {
 	Revision string `json:"revision"`
 	Peers    []Peer `json:"peers"`
+	// UploadLimit is what the nodes behind one internet address may send together (nodes-47); nil is no limit.
+	UploadLimit *UploadLimit `json:"uploadLimit,omitempty"`
+}
+
+// UploadLimit is one as network-access hands it out.
+type UploadLimit struct {
+	Mbit int `json:"mbit"`
+	// Until is when it ends by itself; nil: when network-access says so.
+	Until *time.Time `json:"until,omitempty"`
+}
+
+func (l *UploadLimit) limit() lines.Limit {
+	if l == nil {
+		return lines.Limit{}
+	}
+	out := lines.Limit{Mbit: l.Mbit}
+	if l.Until != nil {
+		out.Until = *l.Until
+	}
+	return out
 }
 
 // Doer sends a request with the gateway's bearer.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-gateway-service/internal/device"
+	"qits.wohlben.eu/qits-gateway-service/internal/lines"
 )
 
 type fakeDevice struct {
@@ -186,4 +187,70 @@ func (r *recorder) lines(msg string) []string {
 		}
 	}
 	return out
+}
+
+// The upload limit belongs to the revision: after a restart network-access tells only what is newer, so it comes from the snapshot, and
+// both go to whoever brakes (nodes-47).
+func TestUploadLimitSurvivesARestart(t *testing.T) {
+	dir, until := t.TempDir(), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	var now lines.Limit
+	start := func() *Manager {
+		m := manager(t, dir, newFake())
+		m.Limit = func(l lines.Limit) {
+			now = l
+			m.Nodes() // the limiter asks for them at once
+		}
+		if err := m.Boot(); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := start()
+	if now != (lines.Limit{}) {
+		t.Fatalf("at first: %+v", now)
+	}
+	if err := m.Apply(Answer{Revision: "r1", UploadLimit: &UploadLimit{Mbit: 60, Until: &until}}); err != nil {
+		t.Fatal(err)
+	}
+	want := lines.Limit{Mbit: 60, Until: until}
+	if now != want {
+		t.Fatalf("applied: %+v", now)
+	}
+	now = lines.Limit{}
+	if m = start(); now != want || m.Revision() != "r1" {
+		t.Fatalf("after a restart: %+v at %s", now, m.Revision())
+	}
+	if err := m.Apply(Answer{Revision: "r2"}); err != nil || now != (lines.Limit{}) {
+		t.Fatalf("without one again: %+v, %v", now, err)
+	}
+	if start(); now != (lines.Limit{}) {
+		t.Fatalf("and after a restart: %+v", now)
+	}
+}
+
+// Only connected nodes with an address stand for a line: no phone, and no node of last week.
+func TestNodesAreTheConnectedOnes(t *testing.T) {
+	d := newFake()
+	m := manager(t, t.TempDir(), d)
+	if err := m.Boot(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Apply(Answer{Revision: "r1", Peers: []Peer{
+		{PeerID: "1", Kind: "NODE", Name: "here", PublicKey: "a", TunnelIP: "100.96.0.10"},
+		{PeerID: "2", Kind: "DEVICE", Name: "phone", PublicKey: "b", TunnelIP: "100.96.0.11"},
+		{PeerID: "3", Kind: "NODE", Name: "away", PublicKey: "c", TunnelIP: "100.96.0.12"},
+		{PeerID: "4", Kind: "NODE", Name: "never", PublicKey: "d", TunnelIP: "100.96.0.13"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for k, ago := range map[string]time.Duration{"a": time.Minute, "b": time.Minute, "c": time.Hour} {
+		d.state[k] = device.State{Endpoint: "198.51.100.7:4000", LastHandshake: time.Now().Add(-ago)}
+	}
+	if err := m.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	want := lines.Node{Name: "here", Addr: netip.MustParseAddr("100.96.0.10"), At: netip.MustParseAddr("198.51.100.7")}
+	if got := m.Nodes(); len(got) != 1 || got[0] != want {
+		t.Fatalf("%+v", got)
+	}
 }
