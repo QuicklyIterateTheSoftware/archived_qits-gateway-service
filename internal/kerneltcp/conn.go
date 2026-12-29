@@ -36,8 +36,8 @@ func (c *Conn) Abort() {
 }
 
 func abort(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetLinger(0)
+	if lc, ok := c.(interface{ SetLinger(int) error }); ok {
+		_ = lc.SetLinger(0)
 	}
 	_ = c.Close()
 }

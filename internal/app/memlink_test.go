@@ -31,7 +31,7 @@ func newMemLink(t *testing.T) *memLink {
 	return &memLink{t: t, last: 40000, binds: map[uint16]*memBind{}}
 }
 
-func (l *memLink) bind() conn.Bind {
+func (l *memLink) bind() *memBind {
 	return &memBind{link: l, arrived: sync.NewCond(&l.mu)}
 }
 
@@ -40,6 +40,7 @@ type memBind struct {
 	link    *memLink
 	arrived *sync.Cond
 	port    uint16 // 0 while it is closed
+	held    bool
 	queue   []datagram
 	bytes   int
 }
@@ -72,26 +73,51 @@ func (b *memBind) Close() error {
 	b.link.mu.Lock()
 	defer b.link.mu.Unlock()
 	delete(b.link.binds, b.port)
-	b.port, b.queue, b.bytes = 0, nil, 0
+	b.port, b.held, b.queue, b.bytes = 0, false, nil, 0
 	b.arrived.Broadcast()
 	return nil
+}
+
+func (b *memBind) hold() {
+	b.link.mu.Lock()
+	b.held = true
+	b.link.mu.Unlock()
+}
+
+func (b *memBind) release() {
+	b.link.mu.Lock()
+	b.held = false
+	b.arrived.Broadcast()
+	b.link.mu.Unlock()
+}
+
+func (b *memBind) queued() int {
+	b.link.mu.Lock()
+	defer b.link.mu.Unlock()
+	return len(b.queue)
 }
 
 func (b *memBind) receive(bufs [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 	b.link.mu.Lock()
 	defer b.link.mu.Unlock()
-	for len(b.queue) == 0 && b.port != 0 {
+	for (len(b.queue) == 0 || b.held) && b.port != 0 {
 		b.arrived.Wait()
 	}
 	if b.port == 0 {
 		return 0, net.ErrClosed
 	}
-	d := b.queue[0]
-	b.queue[0] = datagram{} // the load test measures the heap
-	b.queue = b.queue[1:]
-	b.bytes -= len(d.packet)
-	sizes[0], eps[0] = copy(bufs[0], d.packet), d.from
-	return 1, nil
+	n := min(len(b.queue), len(bufs))
+	for i := range n {
+		d := b.queue[i]
+		b.queue[i] = datagram{} // the load test measures the heap
+		b.bytes -= len(d.packet)
+		sizes[i], eps[i] = copy(bufs[i], d.packet), d.from
+	}
+	b.queue = b.queue[n:]
+	if len(b.queue) == 0 {
+		b.queue = nil
+	}
+	return n, nil
 }
 
 func (b *memBind) Send(bufs [][]byte, ep conn.Endpoint) error {
@@ -119,7 +145,7 @@ func (b *memBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 }
 
 func (*memBind) SetMark(uint32) error { return nil }
-func (*memBind) BatchSize() int       { return 1 }
+func (*memBind) BatchSize() int       { return conn.IdealBatchSize }
 
 func (*memBind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	a, err := netip.ParseAddrPort(s)

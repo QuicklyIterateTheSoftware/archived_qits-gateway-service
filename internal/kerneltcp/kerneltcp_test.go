@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ var (
 type fakeTUN struct {
 	mu      sync.Mutex
 	written [][]byte
+	writes  int
 	send    chan []byte
 	done    chan struct{}
 	once    sync.Once
@@ -51,17 +53,22 @@ func (f *fakeTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 func (f *fakeTUN) Write(bufs [][]byte, offset int) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.writes++
 	for _, b := range bufs {
 		f.written = append(f.written, bytes.Clone(b[offset:]))
 	}
 	return len(bufs), nil
 }
 func (f *fakeTUN) take() [][]byte {
+	w, _ := f.takeWithCalls()
+	return w
+}
+func (f *fakeTUN) takeWithCalls() ([][]byte, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	w := f.written
-	f.written = nil
-	return w
+	w, calls := f.written, f.writes
+	f.written, f.writes = nil, 0
+	return w, calls
 }
 
 type fakeListener struct {
@@ -354,6 +361,62 @@ func TestConnOfTheKernel(t *testing.T) {
 	c.Abort()
 	if !c.f.closed.Load() {
 		t.Fatal("an aborted flow is not closed")
+	}
+
+	// Abort on a fresh connection resets it (ECONNRESET, not io.EOF).
+	other2, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other2.Close()
+	k2, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := &Conn{Conn: k2, f: &flow{}}
+	c2.Abort()
+	if !c2.f.closed.Load() {
+		t.Fatal("an aborted flow is not closed")
+	}
+	_ = other2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := other2.Read(make([]byte, 1)); !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("after Abort: %v, want ECONNRESET", err)
+	}
+}
+
+func TestWriteBatchesKernelAndInnerPackets(t *testing.T) {
+	r := newRig(t)
+	r.fromPeer(t, packet(peerAddr, service, 0x02, ""))
+	r.inner.take()
+	_, _ = r.open(t)
+	r.kernel.take()
+
+	kernelPkt1 := packet(peerAddr, service, 0x18, "first")
+	innerUDP := packet(peerAddr, service, 0, "udp")
+	innerUDP[9] = 17
+	fragment := packet(peerAddr, service, 0x18, "frag")
+	fragment[6] = 0x20
+	kernelPkt2 := packet(peerAddr, service, 0x18, "second")
+
+	withHeadroom := func(p []byte) []byte { return append(make([]byte, headroom), p...) }
+	bufs := [][]byte{withHeadroom(kernelPkt1), withHeadroom(innerUDP), withHeadroom(fragment), withHeadroom(kernelPkt2)}
+	if n, err := r.Write(bufs, headroom); err != nil || n != len(bufs) {
+		t.Fatalf("Write: n=%d, err=%v; want %d, nil", n, err, len(bufs))
+	}
+
+	kw, kCalls := r.kernel.takeWithCalls()
+	if kCalls != 1 || len(kw) != 2 {
+		t.Fatalf("kernel got %d packets in %d Write calls, want 2 in 1", len(kw), kCalls)
+	}
+	if string(kw[0][40:]) != "first" || string(kw[1][40:]) != "second" {
+		t.Fatalf("kernel payloads: %q, %q; want %q, %q", kw[0][40:], kw[1][40:], "first", "second")
+	}
+	checkSums(t, kw[0])
+	checkSums(t, kw[1])
+
+	iw, _ := r.inner.takeWithCalls()
+	if len(iw) != 1 || iw[0][9] != 17 || string(iw[0][40:]) != "udp" {
+		t.Fatalf("inner got %d packets, want 1 UDP datagram", len(iw))
 	}
 }
 
